@@ -1,51 +1,45 @@
-// 직무 성과책임 12레벨 기준표.
+// 직무 성과책임 10레벨 기준표.
 //
-// 출처: 고객 제공 '12레벨 성과책임 자동 도출 기획서 v1.1'(2026-11-26 수신)의 4장 표준 분류와 6장 산출 예시 A.
-//   기존 18레벨(가이드 v4.1)을 고객 요청으로 대체했다. 기획서의 10레벨 중소기업형은 1차 범위에 넣지 않았다.
-// example 은 기획서 예시 A(제조기업 품질관리 / 공정 불량관리)의 문장이다.
-//   같은 성과영역에서 레벨이 올라갈 때 책임의 크기가 어떻게 달라지는지를 AI에게 보여 주는 용도다.
+// 출처: 고객 제공 '성과책임 도출 앱 개편기획서'(2026-12-02 수신)의 02 공통 10레벨 기준, 03 인접 레벨 구분,
+//   06·07 생성 예시 A·B. 12레벨(기획서 v1.1)을 고객 요청으로 대체했다.
+// 12레벨이 판단·권한의 범위로 레벨을 나눴다면, 10레벨은 '성과의 크기와 가치가 어떻게 커지는가'로 나눈다.
+//   그래서 영역별 상한 없이 모든 업무에 L1~L10을 만든다(기획서 04: 업무단위별 L1~L10을 한 세트로 생성).
+// 레벨군 이름은 기획서 02의 '5개 레벨군의 의미'를 따른다(고객 PPT의 '기본성과·기준성과…'와 이름만 다르다).
 
 export type LevelDef = {
   level: number;
-  group: string; // 책임 레벨군
-  judgment: string; // 판단·권한 기준
-  scope: string; // 책임 범위
-  question: string; // 핵심 판정 질문
-  example: { accountability: string; meaning: string };
+  group: string; // 레벨군
+  name: string; // 레벨 이름
+  definition: string; // 공통 정의
+  requirement: string; // 레벨별 추가 충족요건
+  question: string; // 바로 아래 레벨과 구분하는 질문 (기획서 03)
 };
 
 export const LEVELS: LevelDef[] = [
-  { level: 1, group: "실무행정", judgment: "지시작업 완료", scope: "지정 작업·방법·기한에 따른 완료", question: "정해진 작업을 끝냈는가?",
-    example: { accountability: "지정된 불량기록 입력의 기한 내 완료율을 제고한다.", meaning: "지시받은 불량기록 입력을 정해진 시점까지 끝낸다." } },
-  { level: 2, group: "실무행정", judgment: "정확한 산출물", scope: "자기 산출물의 오류·누락 제거", question: "결과물이 정확하고 완결적인가?",
-    example: { accountability: "불량 유형·수량·로트 기록의 정확도를 향상한다.", meaning: "기록이 실제 발생 내용과 일치하고 누락이 없게 한다." } },
-  { level: 3, group: "숙련운영", judgment: "기준 적용·예외 해결", scope: "기존 기준과 권한 내 통상 예외 독립 해결", question: "개별 문제를 스스로 해결하는가?",
-    example: { accountability: "권한 내 일상적 불량의 적기 조치율을 제고한다.", meaning: "기준에 따라 일반 불량을 분류하고 정해진 조치를 완료한다." } },
-  { level: 4, group: "숙련운영", judgment: "운영성과 확보", scope: "담당 영역 품질·기한·수량 기준 지속 충족", question: "담당 영역 전체 기준성과를 보장하는가?",
-    example: { accountability: "담당 공정의 자체 귀책 불량률을 감소시킨다.", meaning: "개별 건 처리에 그치지 않고 담당 공정 전체의 불량률 기준을 지속 충족한다." } },
-  { level: 5, group: "프로세스 개선", judgment: "반복 문제 개선", scope: "반복 오류·편차 원인 제거 또는 절차 표준화", question: "같은 문제가 반복되지 않게 하는가?",
-    example: { accountability: "반복 불량 원인 개선으로 동일 원인 불량 재발률을 감소시킨다.", meaning: "같은 불량이 반복되는 원인을 찾아 승인된 절차를 개선한다." } },
-  { level: 6, group: "프로세스 개선", judgment: "위험 사전 예방", scope: "선행 징후 확인 및 예방조치", question: "문제가 발생하기 전에 차질을 줄이는가?",
-    example: { accountability: "불량 선행징후 조기 대응으로 대량 불량 발생 위험을 감소시킨다.", meaning: "이상 추세나 공정조건 이탈을 발견하고 확대되기 전에 조치한다." } },
-  { level: 7, group: "기획·제도개선", judgment: "운영방식 개편", scope: "실적·원인·예측오차 분석으로 운영방식 개선", question: "분석으로 기존 운영방식을 바꾸는가?",
-    example: { accountability: "불량·수율 실적 분석에 따른 관리방식 개편으로 공정 양품률을 향상한다.", meaning: "공정별 손실 데이터를 비교해 검사·관리방식을 바꾸고 효과를 검증한다." } },
-  { level: 8, group: "기획·제도개선", judgment: "조직 간 조정·제도화", scope: "유관 조직 간 상충 조정 및 공통 기준 정립", question: "조직 간 이견·기준을 조정할 권한이 있는가?",
-    example: { accountability: "생산·품질·기술 간 판정 및 변경 기준 정립으로 불량 귀책 판단의 일관성을 제고한다.", meaning: "부서마다 다른 판정과 조치 기준을 합의하여 공통 적용한다." } },
-  { level: 9, group: "기능혁신", judgment: "전문 방법·시스템 혁신", scope: "전문 방법론·핵심 도구·시스템을 재설계", question: "해당 기능의 전문 수행체계를 혁신하는가?",
-    example: { accountability: "불량 예측 시스템 혁신으로 불량 사전 검출률을 제고한다.", meaning: "기존 분석 방법과 도구를 재설계하여 불량을 발생 전에 더 잘 포착한다." } },
-  { level: 10, group: "기능혁신", judgment: "기능 운영구조 혁신", scope: "기능 전체의 역할·자원·운영구조 재설계", question: "기능의 구조와 자원 운영모델까지 바꾸는가?",
-    example: { accountability: "품질기능의 역할·검증체계·전문자원 재설계로 품질관리 체계의 유효성을 제고한다.", meaning: "품질기능 전체의 책임 구조와 인력·도구 배분을 바꿔 품질성과를 개선한다." } },
-  { level: 11, group: "본질목적 실현", judgment: "복수 기능 성과 통합", scope: "복수 기능의 목표·자원 상충을 통합 결정하여 공동 최종결과 확보", question: "여러 기능의 최종 사업성과를 함께 책임지는가?",
-    example: { accountability: "생산·품질·기술·구매의 상충 목표와 자원 통합으로 사업 단위 품질손실 비용을 절감한다.", meaning: "품질과 생산성·비용의 상충을 통합 결정해 사업 전체의 품질손실을 줄인다." } },
-  { level: 12, group: "본질목적 실현", judgment: "사업 본질목적 실현", scope: "사업 방향·자원 배분·투자 우선순위를 통합 결정하여 지속 가능한 사업 목적 달성", question: "독립 사업 또는 전사의 본질적 결과를 책임지는가?",
-    example: { accountability: "사업 품질전략과 투자 통합으로 장기 품질 경쟁력을 향상한다.", meaning: "사업책임자가 품질과 수익의 상충을 판단하고 장기 사업성과에 필요한 투자 우선순위를 결정한다." } },
+  { level: 1, group: "최소 수행", name: "기본 업무 수행", definition: "맡은 기본 업무가 이루어진다.", requirement: "기본 업무의 산출물 또는 서비스가 제공됨", question: "맡은 기본 업무가 이루어졌는가?" },
+  { level: 2, group: "최소 수행", name: "필수 내용 빠짐없이", definition: "필요한 자료와 절차를 빠뜨리지 않는다.", requirement: "필수 항목·자료·절차의 누락 없음", question: "필요한 자료·절차가 빠짐없이 갖춰졌는가?" },
+  { level: 3, group: "기본 수준", name: "정해진 기준 준수", definition: "정해진 기준과 일정에 맞게 일을 처리한다.", requirement: "승인된 품질·처리·기한 기준 충족", question: "정해진 기준·기한에 맞는가?" },
+  { level: 4, group: "기본 수준", name: "본래 목적 달성", definition: "일을 처리하는 데 그치지 않고 필요한 효과를 얻는다.", requirement: "결과를 받는 사람이 필요한 효과를 얻음", question: "고객·현업이 필요한 효과를 실제로 얻는가?" },
+  { level: 5, group: "개선·변화", name: "기존 결과 개선", definition: "오류·지연·비용 등을 기존보다 줄인다.", requirement: "동일 조건의 기존 결과 대비 실질적 개선", question: "기존보다 오류·비용·시간 등이 줄었는가?" },
+  { level: 6, group: "개선·변화", name: "새로운 도움 제공", definition: "기존에 없던 정보·편의·예방 효과 등을 더한다.", requirement: "기존 결과에 없던 추가 편익 또는 대응 가능성", question: "기존에는 없던 별도의 편익이 생겼는가?" },
+  { level: 7, group: "새로운 기준 창출", name: "기존 한계 극복", definition: "이전 방식으로는 어려웠던 새로운 성과를 얻는다.", requirement: "기존 방식의 한계를 넘는 결과가 실현됨", question: "기존 방식으로는 어려웠던 성과 한계를 넘는가?" },
+  { level: 8, group: "새로운 기준 창출", name: "좋은 성과 확대", definition: "개선된 결과를 여러 업무·부서에 넓혀 정착시킨다.", requirement: "관련 범위에서 효과가 반복·지속·정착됨", question: "관련 범위 전반에서 반복·정착되는가?" },
+  { level: 9, group: "최고 성과책임", name: "높은 핵심목표 달성", definition: "합의한 높은 수준의 핵심 성과목표를 달성한다.", requirement: "사전 합의한 도전적 핵심 지표 목표 충족", question: "사전 합의한 높은 핵심목표를 달성하는가?" },
+  { level: 10, group: "최고 성과책임", name: "회사의 성공에 기여", definition: "해당 업무의 궁극적 목적과 회사의 핵심 목표에 기여한다.", requirement: "직무의 본질적 목적과 회사 목표 간 기여가 확인됨", question: "궁극 목적과 회사의 핵심 결과에 연결되는가?" },
 ];
 
-export const MAX_LEVEL = 12;
+export const MAX_LEVEL = 10;
 
 export function levelDef(level: number): LevelDef | undefined {
   return LEVELS.find((l) => l.level === level);
 }
+
+export type LevelSentence = {
+  level: number;
+  accountability: string; // 성과책임: 쉬운 단문
+  meaning: string; // 의미: 화면·엑셀에서 괄호로 감싸 보여 준다
+  condition: string; // 레벨 충족요건
+};
 
 // 화면과 엑셀이 같은 모양의 문장을 쓰도록 한곳에서 조립한다. 형식: '성과책임. (의미: …)'
 export function meaningText(meaning: string): string {
@@ -53,18 +47,62 @@ export function meaningText(meaning: string): string {
   return m ? `(의미: ${m})` : "";
 }
 
-export function sentenceText(accountability: string, meaning: string): string {
-  return [accountability.trim(), meaningText(meaning)].filter(Boolean).join(" ");
+export function conditionText(condition: string): string {
+  const c = condition.trim();
+  return c ? `충족요건: ${c}` : "";
 }
 
 export type JobArea = {
   id: string;
-  name: string; // 성과영역 이름
-  target: string; // 핵심 성과대상·최종 결과
-  ceiling: number; // 이 영역에서 인정할 수 있는 최고 레벨 (그 위는 공란)
-  ceilingReason?: string;
+  name: string; // 업무(성과영역) 이름
+  purpose: string; // 업무 목적: 이 업무가 왜 있는지 한 문장
   onetKeyword?: string;
   onet?: { code: string; title: string } | null;
 };
 
-export type LevelSentence = { level: number; accountability: string; meaning: string };
+// AI에게 보여 주는 작성 예시: 기획서 06 예시 A(총무 및 시설·자산 관리), 07 예시 B(구매 및 원부자재 공급망 관리).
+// 같은 업무에서 레벨이 올라갈 때 결과가 어떻게 커지는지와 쉬운 말투를 보여 주는 용도다.
+// 고객 PPT의 나머지 5개 업무(회계·인사·ERP·원가·경영진 지원)는 예시에 넣지 않고 품질 비교용으로 남겨 둔다.
+export type LevelExample = { area: string; purpose: string; rows: LevelSentence[] };
+
+const row = (level: number, accountability: string, meaning: string, condition: string): LevelSentence => ({
+  level,
+  accountability,
+  meaning,
+  condition,
+});
+
+export const EXAMPLES: LevelExample[] = [
+  {
+    area: "총무 및 시설·자산 관리",
+    purpose: "직원들이 본연의 업무에 집중할 수 있도록 안정적이고 효율적인 사업장 환경을 제공한다.",
+    rows: [
+      row(1, "필수적인 총무서비스를 제공한다.", "비품 공급, 시설 점검, 외주서비스 등 기본적인 지원업무를 수행한다.", "필수 지원서비스 제공"),
+      row(2, "총무·시설·자산에 관한 필수 내용을 빠짐없이 기록한다.", "서비스 요청, 시설 점검, 비품과 자산 내역을 꼼꼼히 기록한다.", "필수 기록 항목 누락 없음"),
+      row(3, "총무서비스를 정해진 계약과 운영기준에 맞게 제공한다.", "계약조건, 점검기준, 처리기준과 일정을 지킨다.", "계약·점검·처리기한 기준 충족"),
+      row(4, "직원들이 필요한 시설과 지원서비스를 안정적으로 이용하게 한다.", "필요한 시설·비품·외주서비스를 큰 불편 없이 이용하도록 한다.", "직원의 필요한 시설·서비스 이용에 큰 업무 차질 없음"),
+      row(5, "반복되는 시설 고장과 지원 지연, 외주비용을 줄인다.", "서비스 품질을 높여 직원 불편과 불필요한 비용을 기존보다 줄인다.", "동일 범위에서 고장·지연·비용의 실질적 감소"),
+      row(6, "갑작스러운 시설 고장을 미리 막는다.", "사전 점검과 전문 지원으로 고장 발생 전 위험을 발견하고 대응한다.", "기존에 없던 사전 위험 발견·예방 효과가 확인됨"),
+      row(7, "기존 지원방식으로 어려웠던 비용·속도·품질 개선을 함께 이룬다.", "서비스 제공방식을 바꿔 비용을 낮추면서 응답속도와 품질도 높인다.", "기존 방식으로 달성하기 어려웠던 비용·속도·품질의 동시 개선"),
+      row(8, "사업장 지원서비스 전반의 품질을 높인다.", "고장 예방, 비용 절감, 품질 개선 효과를 여러 지원서비스로 지속적으로 넓힌다.", "관련 서비스 전반에서 개선 효과가 지속·정착"),
+      row(9, "시설·자산의 활용도와 서비스 안정성을 높은 목표 수준까지 개선한다.", "시설 활용효율과 안정적인 서비스 제공에서 합의한 높은 목표를 달성한다.", "사전 합의한 시설 활용도·서비스 안정성 목표 달성"),
+      row(10, "사업이 중단 없이 운영되고 회사의 생산성이 높아지는 데 기여한다.", "좋은 사업장 환경을 마련해 업무중단 손실을 줄인다.", "업무중단 손실 감소가 회사의 생산성·사업 안정에 기여"),
+    ],
+  },
+  {
+    area: "구매 및 원부자재 공급망 관리",
+    purpose: "생산에 필요한 자재를 경쟁력 있는 조건으로 확보해 제조원가와 공급 안정성을 개선한다.",
+    rows: [
+      row(1, "생산에 필요한 기본적인 자재를 발주한다.", "원부자재 구매에 필요한 기본 절차를 진행한다.", "필요 자재 발주 완료"),
+      row(2, "구매에 필요한 내용을 빠짐없이 확인한다.", "요청 품목, 수량, 규격, 견적 자료를 모두 갖춘다.", "필수 구매요건과 자료 누락 없음"),
+      row(3, "정해진 구매조건과 납기를 지킨다.", "승인된 조건에 따라 발주하고 정해진 검수 기준과 일정을 지킨다.", "발주·검수·납기 기준 충족"),
+      row(4, "생산에 맞는 자재를 적정한 비용으로 제때 공급한다.", "필요한 품질의 자재가 필요한 시기에 들어와 생산에 차질이 없도록 한다.", "필요 품질·수량·시점 충족 및 자재 수급 안정"),
+      row(5, "품질과 납기를 지키면서 실제 구매·물류비를 줄인다.", "공급처 비교와 협상으로 추가 비용까지 고려한 순절감액을 만든다.", "동일 품질·납기 조건에서 구매·물류비 순절감"),
+      row(6, "기존 공급처에 문제가 생겨도 자재를 구할 수 있게 한다.", "대체 공급처와 거래조건을 마련해 생산을 계속할 선택지를 갖춘다.", "공급 차질 시 실제 활용 가능한 대체조달 수단 확보"),
+      row(7, "기존 거래방식으로 어려웠던 비용 절감과 공급 안정성을 달성한다.", "공급처나 거래구조를 바꿔 이전에는 얻기 어려웠던 결과를 만든다.", "종전 거래구조의 한계를 넘는 조달성과 실현"),
+      row(8, "주요 자재 전반의 구매성과를 높인다.", "비용·품질·납기·공급 안정성 개선을 주요 품목과 공급처로 넓힌다.", "주요 품목·공급처 전반에서 개선 효과 지속"),
+      row(9, "전체 조달비용과 공급 안정성을 높은 목표 수준까지 개선한다.", "비교 가능한 기준으로 사전에 합의한 높은 구매성과를 달성한다.", "사전 합의한 높은 조달비용·공급 안정 목표 달성"),
+      row(10, "회사의 제조원가 경쟁력과 사업 안정성을 높이는 데 기여한다.", "경쟁력 있는 자재 조달로 제품의 가격 경쟁력과 안정적인 생산을 뒷받침한다.", "조달성과가 제조 경쟁력·사업 안정에 기여"),
+    ],
+  },
+];

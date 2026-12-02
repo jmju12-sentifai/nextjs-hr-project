@@ -2,13 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/api-auth";
 import { withUsage } from "@/lib/llm-usage";
 import { generateAreaLevels } from "@/lib/job-levels/generate";
-import { MAX_LEVEL } from "@/lib/job-levels/levels";
 
 export const runtime = "nodejs";
-// 영역 하나씩 별도 요청으로 받는다 — 요청당 60초 제한 안에 들어오게 하려는 분할이다.
+// 업무 하나씩 별도 요청으로 받는다 — 요청당 60초 제한 안에 들어오게 하려는 분할이다.
 export const maxDuration = 60;
 
-// 성과영역 1개 → L1~상한 레벨 문장 (관리자 전용)
+// 업무(성과영역) 1개 → L1~L10 성과책임·의미·충족요건 (관리자 전용)
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
   if ("error" in auth) return auth.error;
@@ -17,14 +16,13 @@ export async function POST(req: NextRequest) {
     const jobName = String(body?.jobName ?? "").trim().slice(0, 80);
     const industry = String(body?.industry ?? "").trim().slice(0, 200);
     const name = String(body?.area?.name ?? "").trim().slice(0, 40);
-    const target = String(body?.area?.target ?? "").trim().slice(0, 160);
-    const ceiling = Math.min(MAX_LEVEL, Math.max(1, Math.round(Number(body?.area?.ceiling) || 0)));
+    const purpose = String(body?.area?.purpose ?? "").trim().slice(0, 160);
     const otherAreas = (Array.isArray(body?.otherAreas) ? body.otherAreas : [])
       .map((s: unknown) => String(s ?? "").trim().slice(0, 40))
       .filter(Boolean)
       .slice(0, 20);
-    if (!jobName || !name || !ceiling) {
-      return NextResponse.json({ error: "직무명, 영역 이름, 상한 레벨이 필요합니다" }, { status: 400 });
+    if (!jobName || !name) {
+      return NextResponse.json({ error: "직무명과 업무 이름이 필요합니다" }, { status: 400 });
     }
     const result = await withUsage(
       {
@@ -35,7 +33,7 @@ export async function POST(req: NextRequest) {
         operation: "job_levels_sentences",
         appId: null,
       },
-      () => generateAreaLevels({ jobName, industry, area: { name, target, ceiling }, otherAreas }),
+      () => generateAreaLevels({ jobName, industry, area: { name, purpose }, otherAreas }),
     );
     return NextResponse.json(result);
   } catch (e: any) {
