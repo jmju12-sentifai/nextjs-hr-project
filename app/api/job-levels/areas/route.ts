@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 // 영역 제안은 AI 1회 + O*NET 검색이라 60초 안에 끝난다.
 export const maxDuration = 60;
 
-// 직무명·KRA → 성과영역 목록·상한·O*NET 참고 직업 제안 (관리자 전용)
+// 직무명·KRA → 업무(성과영역) 목록·업무 목적·O*NET 참고 직업 제안 (관리자 전용)
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
   if ("error" in auth) return auth.error;
@@ -32,6 +32,6 @@ export async function POST(req: NextRequest) {
     );
     return NextResponse.json({ areas });
   } catch (e: any) {
-    return NextResponse.json({ error: e?.message || "성과영역을 만들지 못했습니다" }, { status: 500 });
+    return NextResponse.json({ error: e?.message || "업무 목록을 만들지 못했습니다" }, { status: 500 });
   }
 }

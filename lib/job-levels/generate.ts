@@ -1,16 +1,16 @@
-// 직무 성과책임 12레벨 표 — AI 생성과 O*NET 참고 직업 조회.
+// 직무 성과책임 10레벨 표 — AI 생성과 O*NET 참고 직업 조회.
 //
 // 역할 분담
-//   AI는 (1) 성과영역 목록·상한 제안, (2) 영역별 레벨 문장 작성만 한다.
-//   공란·표 형식은 화면 코드가 규칙으로 처리한다.
+//   AI는 (1) 업무(성과영역) 목록·업무 목적 제안, (2) 업무별 L1~L10 문장 작성만 한다.
+//   표 형식은 화면 코드가 규칙으로 처리한다.
 //
 // 요청을 나누는 이유
-//   직무 하나에 문장이 100개를 넘는다. 한 번에 만들면 Vercel 요청당 60초 제한에 걸리고 품질도 떨어지므로,
-//   앱 빌더의 단계별 분석(/api/spec-stage)처럼 영역마다 별도 요청으로 만든다.
+//   직무 하나에 문장이 수십~백 개가 넘는다. 한 번에 만들면 Vercel 요청당 60초 제한에 걸리고 품질도 떨어지므로,
+//   앱 빌더의 단계별 분석(/api/spec-stage)처럼 업무마다 별도 요청으로 만든다.
 
 import { GoogleGenerativeAI, SchemaType, type ResponseSchema } from "@google/generative-ai";
 import { trackedGenerate } from "@/lib/llm-usage";
-import { LEVELS, MAX_LEVEL, type JobArea, type LevelSentence } from "./levels";
+import { EXAMPLES, LEVELS, MAX_LEVEL, type JobArea, type LevelSentence } from "./levels";
 
 const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash";
 const THINKING_BUDGET = Number(process.env.GEMINI_THINKING_BUDGET ?? 0);
@@ -26,8 +26,8 @@ const AREAS_SCHEMA: ResponseSchema = {
       type: SchemaType.ARRAY,
       items: {
         type: SchemaType.OBJECT,
-        properties: { name: str, target: str, ceiling: int, ceilingReason: str, onetKeyword: str },
-        required: ["name", "target", "ceiling", "ceilingReason", "onetKeyword"],
+        properties: { name: str, purpose: str, onetKeyword: str },
+        required: ["name", "purpose", "onetKeyword"],
       },
     },
   },
@@ -40,8 +40,8 @@ const LEVELS_SCHEMA: ResponseSchema = {
       type: SchemaType.ARRAY,
       items: {
         type: SchemaType.OBJECT,
-        properties: { level: int, accountability: str, meaning: str },
-        required: ["level", "accountability", "meaning"],
+        properties: { level: int, accountability: str, meaning: str, condition: str },
+        required: ["level", "accountability", "meaning", "condition"],
       },
     },
   },
@@ -105,16 +105,17 @@ const clean = (v: unknown, max: number) =>
   String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
 const LEVEL_TABLE = LEVELS.map(
-  (l) => `L${l.level} | ${l.group} | ${l.judgment} | ${l.scope} | ${l.question}`,
+  (l) => `L${l.level} | ${l.name} | ${l.definition} | ${l.requirement} | ${l.question}`,
 ).join("\n");
+const GROUPS = "L1~2 최소 수행, L3~4 기본 수준, L5~6 개선·변화, L7~8 새로운 기준 창출, L9~10 최고 성과책임";
 
-// ── 1단계: 성과영역 구조화 ─────────────────────────────────────
+// ── 1단계: 업무(성과영역) 구조화 ────────────────────────────────
 
 export type AreasInput = { jobName: string; industry: string; kraText: string };
 
 export async function proposeAreas(input: AreasInput): Promise<JobArea[]> {
-  const prompt = `당신은 HRCoach 12레벨 성과책임 기준을 따르는 직무분석 전문가입니다.
-아래 직무를 독립된 성과영역(KRA)으로 구조화하고, 영역마다 12레벨 중 인정 가능한 상한 레벨을 제안하세요.
+  const prompt = `당신은 HRCoach 10레벨 성과책임 기준을 따르는 직무분석 전문가입니다.
+아래 직무를 독립된 업무(성과영역, KRA)로 구조화하고, 업무마다 그 업무가 왜 있는지(업무 목적)를 한 문장으로 쓰세요.
 
 ## 직무
 - 직무명: ${input.jobName}
@@ -122,46 +123,35 @@ export async function proposeAreas(input: AreasInput): Promise<JobArea[]> {
 - 사용자가 적은 KRA·주요 업무:
 ${input.kraText || "(입력 없음)"}
 
-## 12레벨 기준 (L | 레벨군 | 판단·권한 기준 | 책임 범위 | 핵심 판정 질문)
-${LEVEL_TABLE}
-
 ## 규칙
-1. 사용자가 적은 KRA는 빠짐없이 영역으로 살린다. 이름은 짧은 명사구로 다듬는다(예: '품목분류·허가경로 판정').
-2. 적은 KRA가 직무의 핵심을 다 덮지 못하면, 이 직무에서 통상 독립 성과가 성립하는 영역을 보완해 전체 8~18개로 만든다.
-3. 세부 작업(Task)을 별도 영역으로 과도하게 쪼개지 않는다. 최종 결과·판단·위험이 같으면 하나의 영역으로 묶는다.
-4. target에는 그 영역의 구체적 성과대상과 최종 결과를 한 줄로 쓴다(예: '의료기기 품목·등급·허가경로의 적정성과 오분류 위험').
-5. ceiling(상한)은 개인 역량의 한계가 아니라 '그 성과영역에서 지속적으로 부여될 수 있는 최종 판단·권한·영향의 최대치'다.
-   레벨은 직급·연차·숙련도·업무량이 아니라 성과책임의 범위와 판단·결정권의 깊이로 정한다.
-   - 정형 지원·기록·행정 중심 영역은 L6~L8.
-   - 전문 판단이 핵심인 영역(예: 인허가 경로·변경 판정, 품질 판정·CAPA, 급여·노무 기준 해석)은
-     조직 간 기준 정립(L8), 전문 방법·시스템 혁신(L9), 기능 운영구조 혁신(L10)이 그 영역에서 성립하는 만큼 L8~L10으로 둔다.
-   - L11·L12는 복수 기능의 상충을 통합 결정하거나 사업 전체의 결과를 최종 책임지는 경우에만. 일반 담당 직무에는 쓰지 않으며, 직함만으로 부여하지 않는다.
-   - 정부 허가·인증, 최종 승인처럼 담당자가 갖지 않는 권한을 근거로 상한을 올리지 않는다.
-6. ceilingReason에는 상한을 그렇게 정한 이유를 한 문장으로 쓴다.
-7. onetKeyword에는 이 영역과 가장 가까운 미국 O*NET 직업명을 영어 1~4단어로 쓴다(예: 'Regulatory Affairs Specialists').
+1. 사용자가 적은 KRA는 빠짐없이 업무로 살린다. 이름은 짧은 명사구로 다듬는다(예: '구매 및 원부자재 공급망 관리').
+   이름도 쉬운 우리말로 쓴다. 영어 단어(Engagement 등)와 '리스크·전적' 같은 말 대신 '몰입', '위험', '소속 이동'처럼 쓰고, 약어는 ERP처럼 널리 쓰는 것만 쓴다.
+2. 적은 KRA가 직무의 핵심을 다 덮지 못하면, 이 직무에서 통상 독립 성과가 성립하는 업무를 보완해 전체 8~18개로 만든다.
+3. 세부 작업(Task)을 별도 업무로 과도하게 쪼개지 않는다. 최종 결과가 같으면 하나의 업무로 묶는다.
+4. purpose(업무 목적)에는 이 업무가 누구에게 어떤 결과를 주려고 있는지를 초보 직장인도 이해하는 쉬운 말 한 문장으로 쓴다.
+   극대화·최적화·도모·제고 같은 어려운 말을 쓰지 않는다.
+   예: '생산에 필요한 자재를 경쟁력 있는 조건으로 확보해 제조원가와 공급 안정성을 개선한다.'
+5. onetKeyword에는 이 업무와 가장 가까운 미국 O*NET 직업명을 영어 1~4단어로 쓴다(예: 'Purchasing Agents').
 
 ## 출력 JSON
-{"areas":[{"name":"","target":"","ceiling":8,"ceilingReason":"","onetKeyword":""}]}`;
+{"areas":[{"name":"","purpose":"","onetKeyword":""}]}`;
 
   const toAreas = (out: any) =>
     listOf(out, "areas")
       .map((a, i) => ({
         id: `a${i + 1}`,
         name: clean(a?.name, 40),
-        target: clean(a?.target, 160),
-        ceiling: Math.min(MAX_LEVEL, Math.max(1, Math.round(Number(a?.ceiling) || 8))),
-        ceilingReason: clean(a?.ceilingReason, 200),
+        purpose: clean(a?.purpose, 160),
         onetKeyword: clean(a?.onetKeyword, 60).replace(/[^A-Za-z0-9 ,&/-]/g, ""),
       }))
       .filter((a) => a.name)
       .slice(0, 20);
 
-  // 영역 구성은 표 전체의 뼈대라 같은 입력이면 최대한 같게 나오도록 무작위성을 0으로 둔다
-  // (0.3에서 같은 입력 5회 시 영역 수 8~10개, 상한 최대 3단계 차이).
-  // 영역이 하나도 안 나오면 입력 문제보다 응답 형식 문제인 경우가 많아 한 번 더 요청한다.
+  // 업무 구성은 표 전체의 뼈대라 같은 입력이면 최대한 같게 나오도록 무작위성을 0으로 둔다.
+  // 업무가 하나도 안 나오면 입력 문제보다 응답 형식 문제인 경우가 많아 한 번 더 요청한다.
   let areas = toAreas(await askJson(prompt, 0, AREAS_SCHEMA));
   if (!areas.length) areas = toAreas(await askJson(prompt, 0.2, AREAS_SCHEMA));
-  if (!areas.length) throw new Error("성과영역을 만들지 못했습니다. 잠시 후 다시 시도하거나, 직무명이나 KRA를 조금 더 구체적으로 적어 주세요.");
+  if (!areas.length) throw new Error("업무 목록을 만들지 못했습니다. 잠시 후 다시 시도하거나, 직무명이나 KRA를 조금 더 구체적으로 적어 주세요.");
 
   // 같은 키워드는 한 번만 조회한다. 키가 없거나 조회가 실패해도 표 작성에는 영향이 없다.
   const keywords = Array.from(new Set(areas.map((a) => a.onetKeyword).filter(Boolean)));
@@ -171,7 +161,7 @@ ${LEVEL_TABLE}
 }
 
 // ── O*NET 참고 직업 ─────────────────────────────────────────
-// 1차 범위는 '참고 직업 표시'까지다. 점수 계산에는 쓰지 않는다(O*NET 값은 직업 단위라 레벨별 차이를 만들지 못한다).
+// 참고 직업 표시까지만 한다. O*NET은 업무내용의 근거이지 회사 고유 목표나 레벨의 근거가 아니다(기획서 04).
 // 호출 방식은 케이프라임 ATS 리포트 워크플로(n8n)에서 쓰던 O*NET Web Services v2 검색과 같다.
 async function onetSearch(keyword: string): Promise<{ code: string; title: string } | null> {
   const key = process.env.ONET_API_KEY;
@@ -191,51 +181,78 @@ async function onetSearch(keyword: string): Promise<{ code: string; title: strin
   }
 }
 
-// ── 2단계: 영역별 레벨 문장 ─────────────────────────────────
+// ── 2단계: 업무별 L1~L10 문장 ───────────────────────────────
 //
-// 문장 형식은 기획서 v1.1 5장을 따른다: '성과책임. (의미: 실제 달성 상황과 책임범위 설명.)'
-//   성과책임 본문은 한 문장·한 핵심성과로, 구체적 성과 목적어와 방향성 술어로 끝낸다. 수단(괄호)은 쓰지 않는다.
+// 출력은 기획서 03의 세 가지다: 성과책임(쉬운 단문), 의미(괄호 안 설명), 충족요건(그 레벨에서 추가로 확보돼야 할 결과).
 
 export type LevelsInput = {
   jobName: string;
   industry: string;
-  area: Pick<JobArea, "name" | "target" | "ceiling">;
+  area: Pick<JobArea, "name" | "purpose">;
   otherAreas: string[];
 };
 
-// 기획서의 권장 술어. 본문은 이 중 하나로 끝나야 한다.
-export const DIRECTION_ENDINGS = ["제고한다", "향상한다", "증대한다", "확대한다", "상향한다", "감소시킨다", "절감한다", "단축한다"];
-const DIRECTION_END = new RegExp(`(${DIRECTION_ENDINGS.join("|")})\\.$`);
-// 업무행위로 끝나는 문장 (기획서: 관리한다·확인한다·처리한다·해결한다 등 금지)
-const ACTIVITY_END = /(관리|확인|처리|해결|운영|검토|작성|수행|지원|담당|강화)한다\.?$/;
-// 여러 술어를 잇는 복문 (예: '~을 분석하고 ~을 제고한다')
-const COMPOUND = /(하고|하며|하여|하면서|시키고|시키며)\s/;
-const GENERIC = /(해당\s?업무|업무의 적정수행률|적정 수행률)/;
 // 레벨 문장에 쓰는 모델.
-// 2026-11-26 같은 5개 영역(60문장) 비교: gemini-3.5-flash 는 교정 단계를 거쳐도 비단어·비문이 약 20%('작수한', '직불 임금',
-// '대손실충금' 등)였고, gemini-3.1-pro-preview 는 교정 없이 0건이었다. 고객이 HR 전문가라 문장 품질을 우선해 Pro 를 쓴다.
+// 2026-11-26 12레벨 비교: gemini-3.5-flash 는 교정 단계를 거쳐도 비단어·비문이 약 20%였고, gemini-3.1-pro-preview 는 0건이었다.
 // 환경변수로 바꿀 수 있다(예: 단가·속도 때문에 Flash 로 되돌릴 때).
 const LEVELS_MODEL = process.env.JOB_LEVELS_MODEL || "gemini-3.1-pro-preview";
-// Flash 계열일 때만 교정 단계를 쓴다.
-const NEEDS_PROOFREAD = !/pro/.test(LEVELS_MODEL);
-// 영역 하나가 요청 하나이고 요청당 60초 제한이 있다. Pro 는 한 번 작성에 20~45초라,
-// 시간이 이만큼 지났으면 재작성·교정을 건너뛰고 남은 문제는 화면에 '확인 필요'로 보여 준다.
-const RETRY_IF_UNDER_MS = 25_000;
-const PROOFREAD_IF_UNDER_MS = 35_000;
-const MAX_BODY = 80;
-const MAX_MEANING = 60;
-// 아래 규칙은 고객 기획서 기준으로 독립 검수(2026-11-26, 생성 문장 143개)에서 반복 지적된 문제들이다.
-// '~를 통한 ~을 감소시킨다' 같은 비문
-const TONGHAN = /통한\s/;
-// 결과 대신 내가 한 행위의 실행 정도를 성과로 쓴 경우
-// ('승인된 인력계획의 적기 이행률'처럼 계획·합의의 이행률은 기획서 예시에도 있는 결과 지표라 허용한다)
-const ACTION_RATE = /(표준화\s?이행률|절차\s?이행률|개선율|개선도|확립률|정립률|수립률|실행률|추진율|도입률|표준화\s?수준|관리\s?효율)/;
-// 성과 목적어를 '및'으로 두 개 이은 경우 (예: '일정 준수율 및 평가 완료율을')
-const TWO_RESULTS = /(률|율|도|성)\s*및\s+[^\s]+/;
-// 수단을 '및'으로 두 개 이은 경우 (예: '이견 조정 및 기준 정립으로')
-const TWO_MEANS = /(조정|조율|분석|개선|정립|수립|확립|표준화|재설계|혁신)\s*및\s+[^.]*?(조정|조율|분석|개선|정립|수립|확립|표준화|재설계|혁신)(으로|로)\s/;
-// '단축한다'는 시간·기간에만 쓴다
-const TIME_WORD = /(시간|기간|기일|일수|리드타임|주기|소요|일정|지연|회전일)/;
+// 업무 하나가 요청 하나이고 요청당 60초 제한이 있다.
+// 시간이 이만큼 지났으면 고쳐 쓰기를 건너뛰고 남은 문제는 화면에 '확인 필요'로 보여 준다.
+// 고쳐 쓰기는 문제 있는 레벨만 다시 받으므로 처음 작성보다 짧게 걸린다.
+const FIX_IF_UNDER_MS = 30_000;
+
+// 길이 기준은 고객 샘플 70문장에 맞춘다: 본문 평균 29자(최대 40), 의미 평균 38자(최대 69), 충족요건 평균 12자(최대 16).
+// 충족요건은 기획서 03이 '비교기준 또는 확인 조건을 포함'하라고 해서 샘플보다 조금 길게(20자 안팎) 둔다.
+const MAX_BODY = 50;
+const MAX_MEANING = 50;
+const MAX_CONDITION = 25;
+// 쉬운 말을 요구하면 '훌륭한·넉넉한·씀씀이'처럼 업무 문서에 맞지 않는 말로 흐르는 경우가 있었다(2026-12-02 첫 생성 50문장).
+const CASUAL = /(훌륭한|평화로운|넉넉한|씀씀이|튼튼한|멋진|좋은 분위기|헷갈림|엉뚱한|즐겁게|시간을 번|뽑기|데려온|거른다|걸러낸|진짜|짠다|짜서)/;
+
+// 기획서 03 '금지: 제고·완전성·가시성 등 어려운 표현의 남용'. 고객 샘플 70문장은 '줄인다·높인다·갖춘다·지킨다·기여한다'처럼 쉬운 동사로 끝난다.
+const HARD_ENDING = /(제고|향상|증대|상향|감소|절감|극대화|최적화|효율화|고도화|강화|확충)(한다|시킨다|된다)\.$/;
+const HARD_WORDS = /(제고|완전성|가시성|정합성|적시성|실효성|고도화|최적화|내재화|극대화|효율화|체계화)/;
+// '더 잘 관리한다' 같은 막연한 말. L1·L2는 업무 행동 중심 문장을 허용한다(기획서 03).
+const VAGUE_END = /(관리|강화|운영|지원)한다\.$/;
+// 두 결과를 잇는 복문 (예: '~을 보장하고 ~을 충원한다')
+// '정확하고 유용하게'처럼 꾸미는 말을 잇거나, '~하고 ~하는 데 기여한다'처럼 한 결과 안의 절은 복문으로 보지 않는다.
+const COMPOUND = /(하고|하며|시키고|하면서)\s/;
+const ADVERB_PAIR = /(하고|하며)\s+\S+게\s/g;
+const isCompound = (body: string) =>
+  (body.match(/다\./g) || []).length > 1 ||
+  (!/데\s?기여한다\.$/.test(body) && COMPOUND.test(body.replace(ADVERB_PAIR, " ")));
+const NUMBER_TARGET = /\d+(\.\d+)?\s*(%|퍼센트|건|일|시간|회|원|배|점)/;
+
+// 아래는 독립 검수(2026-12-02, 생성 140문장)에서 반복 지적된 문제들이다.
+// 초보 직장인에게 어려운 말. 본문과 충족요건에서는 쓰지 않는다(의미에서는 풀어 쓸 수 있다).
+const HARD_PLAIN = /(이해충돌|리스크|선제적|최소화|수용성|연속성|온보딩|종전|타결|상생|재원|시나리오|포인트|인적 생산성|인당|도모|유동성|경색|원가율|관대화|인재 풀|순절감|전적|조업|적재적소|적시 적소|전사)/;
+// 겹말·구어
+const REDUNDANT = /(기존에 없던 새로|주요 핵심|누락 없이 꼼꼼|빠짐없이 꼼꼼|전사 모든|제대로|더해준다|더해 준다)/;
+// 입력에 없을 수 있는 회사 현황 판단
+const ASSUMED_STATE = /(낡은|단절되었던|단절된|단절을|묵은|뒤처진|만성적)/;
+// L4는 결과를 받는 사람의 효과로 쓴다. '제공한다'로 끝나면 담당자의 행동에 그친다.
+const PROVIDER_END = /(제공한다|준다|전달한다)\.$/;
+// L6는 받는 사람이 얻는 새로운 도움으로 쓴다. 담당자가 내놓는 산출물로 끝내지 않는다.
+const OUTPUT_END = /(알려준다|알려 준다|알린다|제시한다|마련한다|제공한다|준다|더한다|만든다)\.$/;
+// L7은 결과다. 연동·도입·구축 같은 수단을 본문 핵심으로 쓰지 않는다.
+const MEANS_L7 = /(연동|실시간|도입한다|도입해|구축한다|구축해|분석을 이룬다)/;
+// L8은 결과를 넓히는 것이다. 방식·기준·제도를 넓히거나 정착시키는 것은 수단의 확산이다(기획서 02: 명문화·제도화는 확산 수단).
+const MEANS_L8 = /(방식|기준|제도|체계|문화|절차|규정)[을를와과]?[^.]*(정착|넓힌|넓혀|확산|적용)/;
+const UNOBSERVABLE = /(활발한|원활한|적절한|제대로 된|체감|긍정적)/;
+// L7은 실제로 이룬 결과다. 찾아내거나 알게 되는 데 그치면 L6(새로운 정보)와 구별되지 않는다.
+const INFO_END_L7 = /(찾아낸다|밝혀낸다|파악한다|알게 한다|알 수 있게 한다|발굴한다)\.$/;
+// 인접 레벨에서 같은 문제를 두고 '줄인다(L5)·막는다(L6)·해결한다(L7)'만 바꾸면 구별되지 않는다.
+const CORE_NOUNS = ["갈등", "분쟁", "불만", "이탈", "퇴사", "오류", "원인", "대립", "마찰", "혼선"];
+
+// 레벨별로 꼭 드러나야 하는 말. 기획서 정의와 고객 샘플 70문장(7개 업무)에서 공통으로 쓰인 표현이다.
+const LEVEL_SIGNAL: Record<number, { test: RegExp; where: "body" | "both"; message: string }> = {
+  2: { test: /(빠짐없|누락|빠뜨리|모두 갖|꼼꼼)/, where: "both", message: "필요한 자료·절차를 빠짐없이 갖추는 책임이 드러나지 않습니다" },
+  3: { test: /(정해진|기준|일정|기한|규정|조건|법|계약|절차|납기|마감)/, where: "body", message: "정해진 기준·일정을 지키는 책임이 드러나지 않습니다" },
+  5: { test: /(줄인|줄여|낮추|낮춘|감소|기존보다|단축)/, where: "both", message: "기존보다 줄이는(개선하는) 결과가 드러나지 않습니다" },
+  8: { test: /(전반|전 부서|여러|넓히|넓혀|넓힌|확산|모든 |전체)/, where: "both", message: "좋은 결과를 관련 범위 전반으로 넓히는 책임이 드러나지 않습니다" },
+  9: { test: /높은[^.]*목표|목표[^.]*높은/, where: "both", message: "사전에 합의한 '높은 목표' 달성이 드러나지 않습니다" },
+  10: { test: /(기여|뒷받침)/, where: "body", message: "회사의 핵심 목표에 '기여'하는 책임으로 쓰지 않았습니다" },
+};
 
 // 의미가 본문을 거의 그대로 되풀이하는지: 의미 글자쌍의 70% 이상이 본문에 있으면 되풀이로 본다.
 function repeatsBody(body: string, meaning: string): boolean {
@@ -251,53 +268,76 @@ function repeatsBody(body: string, meaning: string): boolean {
   return m.filter((x) => b.has(x)).length / m.length >= 0.7;
 }
 
-export function checkSentences(list: LevelSentence[], ceiling: number): string[] {
+export function checkSentences(list: LevelSentence[]): string[] {
   const issues: string[] = [];
   const seen = new Map<string, number>();
   const stems = new Map<string, number>();
-  for (let L = 1; L <= ceiling; L++) {
+  for (let L = 1; L <= MAX_LEVEL; L++) {
     const s = list.find((x) => x.level === L);
     if (!s || !s.accountability) { issues.push(`L${L} 문장이 빠졌습니다`); continue; }
     const body = s.accountability;
+    const both = `${body} ${s.meaning}`;
     if (!s.meaning) issues.push(`L${L} '의미'가 빠졌습니다`);
-    if (ACTIVITY_END.test(body)) issues.push(`L${L} 성과책임이 업무행위('~관리한다' 등)로 끝납니다`);
-    else if (!DIRECTION_END.test(body)) issues.push(`L${L} 성과책임이 권장 술어(${DIRECTION_ENDINGS.join("·")})로 끝나지 않습니다`);
-    // '(TO)'·'(KPI)'처럼 짧은 영문 약어를 단 괄호는 수단이 아니므로 허용한다.
-    if (/[()]/.test(body.replace(/\([A-Za-z0-9&\s]{1,8}\)/g, ""))) issues.push(`L${L} 성과책임에 괄호가 있습니다(수단·의미는 본문에 넣지 않음)`);
-    if (COMPOUND.test(body) || (body.match(/다\./g) || []).length > 1) issues.push(`L${L} 성과책임이 한 문장·한 핵심성과가 아닙니다(복문)`);
+    if (!s.condition) issues.push(`L${L} '충족요건'이 빠졌습니다`);
+    if (!/다\.$/.test(body)) issues.push(`L${L} 성과책임이 '~한다.'로 끝나는 문장이 아닙니다`);
+    if (HARD_ENDING.test(body)) issues.push(`L${L} 성과책임을 어려운 한자어 술어로 끝냈습니다. '높인다·줄인다·늘린다'처럼 쉬운 동사로 쓰십시오`);
+    else if (L >= 3 && VAGUE_END.test(body)) issues.push(`L${L} 성과책임이 '관리한다·운영한다' 같은 막연한 업무행위로 끝납니다`);
+    const hard = body.match(HARD_WORDS);
+    if (hard && !HARD_ENDING.test(body)) issues.push(`L${L} 성과책임에 어려운 말('${hard[1]}')이 있습니다`);
+    // '(ERP)'처럼 짧은 영문 약어를 단 괄호는 허용한다.
+    if (/[()]/.test(body.replace(/\([A-Za-z0-9&\s]{1,8}\)/g, ""))) issues.push(`L${L} 성과책임에 괄호가 있습니다(설명은 의미에 씁니다)`);
+    if (isCompound(body)) issues.push(`L${L} 성과책임이 한 문장·한 가지 핵심 결과가 아닙니다(복문)`);
     if (body.length > MAX_BODY) issues.push(`L${L} 성과책임이 ${MAX_BODY}자를 넘습니다`);
-    if (GENERIC.test(body)) issues.push(`L${L} 성과책임에 '해당업무' 같은 일반 표현이 있습니다`);
-    // 의미 길이는 기준(60자)보다 여유를 두고 확인한다. 조금 긴 것까지 다시 쓰게 하면 요청 시간만 늘어난다.
-    if (s.meaning.length > MAX_MEANING + 30) issues.push(`L${L} '의미'가 너무 깁니다`);
+    if (NUMBER_TARGET.test(body)) issues.push(`L${L} 성과책임에 근거 없는 숫자 목표가 있습니다`);
+    if (/[a-z]{3,}/.test(both)) issues.push(`L${L} 영어 단어가 섞였습니다`);
+    const casual = both.match(CASUAL);
+    if (casual) issues.push(`L${L} 업무 문서에 어색한 말('${casual[1]}')이 있습니다`);
+    const hardPlain = `${body} ${s.condition}`.match(HARD_PLAIN);
+    if (hardPlain) issues.push(`L${L} 어려운 말('${hardPlain[1]}')이 있습니다. 쉬운 말로 바꾸거나 의미에서 풀어 쓰십시오`);
+    const redundant = both.match(REDUNDANT);
+    if (redundant) issues.push(`L${L} 겹말·구어('${redundant[1]}')가 있습니다`);
+    const assumed = both.match(ASSUMED_STATE);
+    if (assumed) issues.push(`L${L} 입력에 없는 회사 현황('${assumed[1]}')을 전제했습니다`);
+    if (/모든 |전사 모든/.test(body)) issues.push(`L${L} '모든'은 과장입니다. '관련·주요 ~ 전반'으로 쓰십시오`);
+    if (L === 4 && (PROVIDER_END.test(body) || /제공$/.test(s.condition))) issues.push(`L4 담당자가 '제공'하는 데 그쳤습니다. 결과를 받는 사람이 얻는 효과로 쓰십시오`);
+    if (L === 6 && OUTPUT_END.test(body)) issues.push(`L6 담당자가 내놓는 산출물('알려준다·제시한다·마련한다')로 끝났습니다. 받는 사람이 '~할 수 있게 한다'처럼 얻는 도움으로 쓰십시오`);
+    if (L === 7 && MEANS_L7.test(body)) issues.push(`L7 연동·도입·구축 같은 수단을 성과로 썼습니다. 전에는 어려웠던 결과를 쓰십시오`);
+    if (L === 7 && INFO_END_L7.test(body)) issues.push(`L7 찾아내거나 알게 되는 데 그쳤습니다(L6의 새로운 정보와 같음). 실제로 이룬 결과를 쓰십시오`);
+    if (L === 4 && /(오류 없이|착오|누락 없이|정확하게 받)/.test(both)) issues.push(`L4에 오류·누락 없음(L2·L3·L5의 책임)을 썼습니다. 받는 사람이 얻는 효과로 쓰십시오`);
+    if (L === 9 && /높은 목표 수준까지 (낮춘|줄인)/.test(body)) issues.push(`L9 '높은 목표 수준까지 낮춘다'는 모순처럼 읽힙니다. '높은 절감 목표 수준까지 낮춘다'처럼 쓰십시오`);
+    if (L === 6 && /^기존에 없던/.test(s.condition)) issues.push(`L6 충족요건을 습관처럼 '기존에 없던'으로 시작했습니다. 확인할 결과를 바로 쓰십시오`);
+    const prev = list.find((o) => o.level === L - 1);
+    const shared = prev ? CORE_NOUNS.find((n) => body.includes(n) && prev.accountability.includes(n)) : undefined;
+    if (shared && L >= 5 && L <= 8) issues.push(`L${L} 성과책임이 L${L - 1}와 같은 문제('${shared}')를 다뤄 두 레벨이 구별되지 않습니다`);
+    if (L === 8 && MEANS_L8.test(body)) issues.push(`L8 방식·기준·제도를 넓히는 수단을 성과로 썼습니다. '[관련 범위] 전반의 [결과]를 높인다·줄인다'로 쓰십시오`);
+    if (UNOBSERVABLE.test(s.condition)) issues.push(`L${L} 충족요건이 확인하기 어려운 말('활발한·원활한·적절한')로 되어 있습니다`);
+    // 의미·충족요건 길이는 기준보다 여유를 두고 확인한다. 조금 긴 것까지 다시 쓰게 하면 요청 시간만 늘어난다.
+    if (s.meaning.length > MAX_MEANING + 25) issues.push(`L${L} '의미'가 너무 깁니다`);
     if (s.meaning && repeatsBody(body, s.meaning)) issues.push(`L${L} '의미'가 성과책임 본문을 되풀이합니다`);
-    if (TONGHAN.test(body)) issues.push(`L${L} '~를 통한 ~을' 비문입니다. '~으로'로 고쳐 쓰십시오`);
-    if (ACTION_RATE.test(body)) issues.push(`L${L} 성과가 결과가 아니라 행위의 실행 정도(개선율·확립률 등)입니다`);
-    const object = body.split(/(?:으로|로)\s/).pop() || body;
-    if (TWO_RESULTS.test(object)) issues.push(`L${L} 성과 목적어가 두 개입니다('A 및 B를')`);
-    if (TWO_MEANS.test(body)) issues.push(`L${L} 수단이 두 개입니다('A 및 B로')`);
-    if (/단축한다\.$/.test(body) && !TIME_WORD.test(object)) issues.push(`L${L} '단축한다'는 시간·기간에만 씁니다`);
-    if (L <= 7 && /전사/.test(body)) issues.push(`L${L} 담당 범위 레벨에 '전사'를 썼습니다`);
-    if (/이견을\s?합의/.test(body + s.meaning)) issues.push(`L${L} '이견을 합의'는 말의 짝이 맞지 않습니다('이견을 조정')`);
-    if (L === 1 && /(정확|오류|누락)/.test(s.meaning)) issues.push(`L1 의미에 정확성(L2의 책임)이 섞였습니다`);
-    if (L === 11 && /(조정|조율|합의)/.test(body + s.meaning)) issues.push(`L11에 L8의 '조정·조율'을 썼습니다. 서로 다른 기능의 '통합 결정'으로 쓰십시오`);
-    if (L >= 9 && /(근본적으로|전면|완전히|원점)/.test(s.meaning)) issues.push(`L${L} 의미가 구체적이지 않습니다('근본적으로·전면' 대신 무엇을 어떻게 바꾸는지)`);
+    if (s.condition.length > MAX_CONDITION + 10) issues.push(`L${L} '충족요건'이 너무 깁니다(${MAX_CONDITION}자 안팎)`);
+    if (/다\.?$/.test(s.condition)) issues.push(`L${L} '충족요건'은 문장이 아니라 확인할 결과 상태(명사구)로 씁니다`);
+    const sig = LEVEL_SIGNAL[L];
+    if (sig && !sig.test.test(sig.where === "body" ? body : both)) issues.push(`L${L} ${sig.message}`);
+    const tail = body.replace(/\.$/, "").split(/\s+/).slice(-2).join(" ");
+    const sameTail = list.find((o) => o.level < L && L - o.level <= 2 && o.accountability.replace(/\.$/, "").split(/\s+/).slice(-2).join(" ") === tail);
+    if (sameTail && /[을를]\s/.test(tail)) issues.push(`L${L} 성과책임 끝('${tail}')이 L${sameTail.level}와 같아 두 레벨이 구별되지 않습니다`);
     const key = body.replace(/\s/g, "");
-    const stem = key.replace(DIRECTION_END, "");
+    const stem = key.replace(/[가-힣]+다\.$/, "");
     if (seen.has(key)) issues.push(`L${L} 성과책임이 L${seen.get(key)}와 같습니다`);
-    else if (stems.has(stem)) issues.push(`L${L} 성과책임이 L${stems.get(stem)}와 술어만 다릅니다`);
+    else if (stem.length > 6 && stems.has(stem)) issues.push(`L${L} 성과책임이 L${stems.get(stem)}와 술어만 다릅니다`);
     seen.set(key, L);
     stems.set(stem, L);
   }
   return issues;
 }
 
-function normalize(raw: any, ceiling: number): LevelSentence[] {
+function normalize(raw: any): LevelSentence[] {
   const arr: any[] = listOf(raw, "levels");
   const byLevel = new Map<number, LevelSentence>();
   const withPeriod = (t: string) => (t && !/[.。]$/.test(t) ? `${t}.` : t);
   for (const x of arr) {
     const level = Math.round(Number(x?.level));
-    if (!(level >= 1 && level <= ceiling) || byLevel.has(level)) continue;
+    if (!(level >= 1 && level <= MAX_LEVEL) || byLevel.has(level)) continue;
     // 본문에 의미를 붙여 보낸 경우 떼어 낸다.
     let accountability = clean(x?.accountability, 200);
     let meaning = clean(x?.meaning, 300);
@@ -306,143 +346,141 @@ function normalize(raw: any, ceiling: number): LevelSentence[] {
       accountability = accountability.slice(0, inBody.index).trim();
       if (!meaning) meaning = inBody[1].trim();
     }
-    meaning = meaning.replace(/^\(?\s*의미\s*[:：]\s*/, "").replace(/\)\s*$/, "").trim();
-    byLevel.set(level, { level, accountability: withPeriod(accountability), meaning: withPeriod(meaning) });
+    meaning = meaning.replace(/^\(?\s*의미\s*[:：]\s*/, "").replace(/^\(/, "").replace(/\)\s*\.?$/, "").trim();
+    const condition = clean(x?.condition, 120)
+      .replace(/^(레벨\s*)?충족\s?요건\s*[:：]\s*/, "")
+      .replace(/[.。]$/, "")
+      .trim();
+    byLevel.set(level, { level, accountability: withPeriod(accountability), meaning: withPeriod(meaning), condition });
   }
   return Array.from(byLevel.values()).sort((a, b) => a.level - b.level);
 }
 
-export function levelsPrompt(input: LevelsInput): string {
-  const ceiling = input.area.ceiling;
-  const rows = LEVELS.map((l) => `L${l.level} | ${l.group} | ${l.judgment} | ${l.scope} | ${l.question}`).join("\n");
-  const examples = LEVELS.filter((l) => l.level <= ceiling)
-    .map((l) => `L${l.level} | ${l.example.accountability} | ${l.example.meaning}`)
-    .join("\n");
+function exampleBlock(): string {
+  return EXAMPLES.map(
+    (e) =>
+      `[${e.area}] 업무 목적: ${e.purpose}\n` +
+      [...e.rows].reverse().map((r) => `L${r.level} | ${r.accountability} | ${r.meaning} | ${r.condition}`).join("\n"),
+  ).join("\n\n");
+}
 
-  return `당신은 HRCoach 12레벨 성과책임 기준을 따르는 직무분석 전문가입니다.
-한 성과영역의 성과책임 후보를 L1부터 L${ceiling}까지 레벨마다 정확히 1개씩 작성하세요.
+export function levelsPrompt(input: LevelsInput): string {
+  return `당신은 HRCoach 10레벨 성과책임 기준을 따르는 직무설계 전문가입니다.
+한 업무의 성과책임 후보를 L1부터 L10까지 레벨마다 정확히 1개씩 작성하세요.
+후보는 이 업무가 책임질 수 있는 결과의 범위이며, 개인의 능력·직급·경력·실적을 판단하지 않습니다.
+레벨은 일을 얼마나 어렵게 하는지가 아니라, 어디까지의 성과와 가치를 책임지는지로 구분합니다. 높은 레벨은 더 어려운 행동이 아니라 추가로 책임져야 할 결과입니다.
 
 ## 대상
 - 직무명: ${input.jobName}
 - 산업·회사 특성: ${input.industry || "(입력 없음)"}
-- 성과영역: ${input.area.name}
-- 핵심 성과대상·최종 결과: ${input.area.target || "(입력 없음)"}
-- 같은 직무의 다른 성과영역(이 영역과 겹치는 결과를 쓰지 말 것): ${input.otherAreas.join(", ") || "(없음)"}
+- 업무: ${input.area.name}
+- 업무 목적: ${input.area.purpose || "(입력 없음)"}
+- 같은 직무의 다른 업무(이 업무와 겹치는 결과를 쓰지 말 것): ${input.otherAreas.join(", ") || "(없음)"}
 
-## 12레벨 기준 (L | 레벨군 | 판단·권한 기준 | 책임 범위 | 핵심 판정 질문)
-${rows}
+## 공통 10레벨 기준 (L | 레벨 이름 | 공통 정의 | 추가 충족요건 | 바로 아래 레벨과 구분하는 질문)
+${LEVEL_TABLE}
+레벨군: ${GROUPS}.
 
-상위 레벨 구분: L8은 조직 간 기준과 이견을 조정하는 책임, L9는 전문 수행방법·시스템의 혁신, L10은 그 기능 전체의 구조·역할·자원 재설계다.
-L11은 복수 기능의 상충을 통합 결정하며 공동 최종결과 자체를 책임지고, L12는 사업의 존속·성장 등 본질적 결과를 최종 책임진다.
-L10까지는 이 성과영역이 속한 기능 안의 책임이며, 전사·사업 전체의 결과는 L11·L12에서만 쓴다.
-L11의 '복수 기능'은 생산·영업·재무·인사처럼 서로 다른 기능이다. 같은 기능 안의 세부 업무(예: 인사 안의 채용·평가·보상)를 묶은 것은 L11이 아니다.
-
-## 예시 (L | 성과책임 | 의미)
-다른 직무(제조기업 품질관리 / 공정 불량관리)의 문장이다. 형식과 레벨 간 책임 크기의 차이를 보여 주는 참고용이며, 예시의 업종 용어와 문장을 그대로 가져오지 않는다.
-${examples}
+## 예시 (L | 성과책임 | 의미 | 충족요건)
+다른 업무의 예시다. 쉬운 말투, 길이, 레벨 사이의 차이를 참고하되, 예시의 업무 용어와 문장을 그대로 가져오지 않는다.
+${exampleBlock()}
 
 ## 작성 규칙
-1. accountability(성과책임)는 '[필요 시 전제·레벨별 차별요인] + [구체적 성과 목적어] + [방향성 술어]'로 된 한 문장이다. 하나의 핵심성과만 쓴다.
-   - 성과 목적어는 하나만 쓴다. 'A률 및 B률을'처럼 둘을 잇지 않는다.
-   - 성과 목적어는 업무 대상의 결과 상태(불량률, 정확도, 재발률, 예측 정확도, 손실 비용 등)로 쓴다.
-     '표준화 이행률·개선율·확립률·표준화 수준·관리 효율'처럼 내가 한 행위를 얼마나 했는지를 목적어로 쓰지 않는다.
-   - 차별요인(수단)은 '~으로' 한 번만 쓴다. 'A 조정 및 B 정립으로'처럼 둘을 잇지 않고, '~를 통한'·'~를 통해' 대신 '~으로'를 쓴다.
-2. accountability는 다음 술어 중 하나로 끝내고, 목적어와 호응하게 쓴다: ${DIRECTION_ENDINGS.join(", ")}.
-   단축한다는 시간·기간에만, 감소시킨다·절감한다는 줄여야 할 것(불량률·비용·위험)에, 제고한다·향상한다·상향한다는 높여야 할 것에,
-   증대한다·확대한다는 양·규모·범위에 쓴다.
-3. '관리한다·확인한다·처리한다·해결한다·운영한다·검토한다' 같은 업무행위로 끝내지 않는다.
-   '~하고·~하며·~하여'로 술어를 잇는 복문, 업무 나열, 불필요한 수식어, 괄호를 쓰지 않는다. 예시처럼 ${MAX_BODY}자 이내로 간결하게 쓴다.
-4. meaning(의미)에는 실제로 무엇을 달성하는 상황인지와 책임이 어디까지인지를 쉬운 말 한 문장으로 쓴다.
-   본문을 되풀이하지 않고, 바로 아래 레벨과 무엇이 다른지가 드러나게 쓴다. 예시처럼 ${MAX_MEANING}자 이내로 짧게 쓰고, '의미:'나 괄호는 붙이지 않는다.
-   L1의 의미는 정해진 작업을 기한까지 끝내는 것까지만 쓴다('정확히·오류 없이'는 L2의 책임이다).
-   예시의 의미 문구('개별 건 처리에 그치지 않고', '사업책임자가 …를 판단하고' 등)를 그대로 옮기지 말고 이 영역의 말로 쓴다.
-   L9 이상의 의미는 '근본적으로·전면·완전히'처럼 기준표를 되풀이하는 말 대신, 이 영역에서 무엇을 어떻게 바꾸는지 구체적으로 쓴다.
-5. 레벨이 올라갈수록 통제 범위·판단권·성과의 크기가 분명히 커져야 한다. 각 레벨은 그 레벨의 핵심 판정 질문에 '예'가 되는 책임을 쓴다.
-   업무명만 바꾼 공통문장, 술어만 바꾼 문장, 인접 레벨과 같은 성과지표의 반복을 쓰지 않는다.
-   L1~L7은 담당 범위의 책임이므로 '전사'를 쓰지 않는다.
-   L5의 성과는 제거한 원인 때문에 반복되던 바로 그 문제의 재발률·발생률로 쓴다.
-   L10의 '기능'은 이 업무영역이 속한 부서 단위 기능 전체(예: 품질기능, 구매기능, 인사기능, 영업관리 기능)다. 업무영역 자체(예: 납기관리, 채권관리)를 기능이라 부르지 않는다.
-   L11은 서로 다른 기능의 상충 목표·자원을 '통합 결정'하여 공동 최종결과를 책임지는 수준이다. '조정·조율·합의'는 L8의 말이므로 L11에 쓰지 않고, 의미에 '기여한다'처럼 책임을 흐리는 말을 쓰지 않는다.
-6. 근거 없는 권한·목표·실적을 확정하지 않는다. 정부·외부기관의 결정 권한을 담당자의 결과로 쓰지 않는다.
-   품질·안전·법규·승인 요건은 모든 레벨의 전제로 유지한다(필요하면 '~를 전제로').
-7. 숫자 목표치나 점수는 쓰지 않는다. 목표치는 별도로 합의한다.
-8. 사전에 없는 말·오타·비문 없이 바른 한국어로 쓰고, 말의 짝을 맞춘다(예: '이견을 합의'가 아니라 '이견을 조정', '기준을 합의'). 입력에 없는 전제(예: 해외 사업, 글로벌)를 지어내지 않는다.
+1. accountability(성과책임)는 초보 직장인도 바로 이해하는 쉬운 단문 한 문장이다. 한 가지 핵심 결과만 쓰고, 예시처럼 40자 안팎으로 짧게 쓴다.
+   - 쉬운 동사로 끝낸다(예: 줄인다, 높인다, 낮춘다, 늘린다, 지킨다, 갖춘다, 이룬다, ~하게 한다, 막는다, 돕는다, 기여한다).
+   - '제고한다·향상한다·증대한다·감소시킨다·절감한다' 같은 한자어 술어와 '완전성·가시성·정합성·적시성·실효성·고도화·최적화·내재화' 같은 어려운 말을 쓰지 않는다.
+   - '~하고·~하며'로 두 결과를 잇지 않는다. 괄호를 쓰지 않는다.
+   - 자동화·보고·시스템 도입·제도 수립 같은 수단 자체를 성과로 쓰지 않는다. 수단은 의미에 쓴다.
+   - '더 잘 관리한다'처럼 막연한 말, '관리한다·운영한다·강화한다'로 끝나는 말을 쓰지 않는다. L1·L2만 기본 업무 수행·누락 방지처럼 업무 행동 중심으로 쓸 수 있다.
+   - 쉬운 말이되 업무 문서의 말로 쓴다. '훌륭한·평화로운·넉넉한·튼튼한·씀씀이·제대로'처럼 감상적이거나 구어적인 말을 쓰지 않는다.
+   - 어려운 말은 쉬운 말로 바꾼다: 리스크→위험, 선제적→미리, 극대화→크게 높임, 최소화→줄임, 이해충돌→의견 대립, 종전→기존, 사업 연속성→사업이 멈추지 않음.
+     온보딩·수용성 같은 말은 본문에 쓰지 않고, 꼭 필요하면 의미에서 풀어 쓴다.
+   - 겹말을 쓰지 않는다(예: '기존에 없던 새로운', '주요 핵심', '누락 없이 꼼꼼히', '전사 모든'). '모든' 대신 '관련·주요 ~ 전반', '전사' 대신 '회사 전체·전 부서'로 쓴다.
+   - '시간을 번다·뽑는다·데려온다·거른다·짠다·진짜' 같은 구어를 쓰지 않는다. 유동성·자금 경색·원가율·관대화·인재 풀·적재적소 같은 말은 본문에 쓰지 않고 의미에서 풀어 쓴다.
+   - 말의 짝을 맞춘다: '~을 이룬다'는 목표·결과에만 쓰고 '건전성을 이룬다', '추적을 이룬다'처럼 쓰지 않는다. 사람은 '공급'하지 않고 '배치·충원'한다. 지표는 '지표 목표를 달성한다'로 쓴다.
+2. meaning(의미)은 화면에서 괄호 안에 들어갈 설명이다. 이 업무에서 무엇을, 어떤 방법으로 해서, 어떤 효과를 얻는지 쉬운 말 한 문장으로 쓴다.
+   예시처럼 짧게(40자 안팎, 길어도 ${MAX_MEANING}자) 쓴다. 본문의 결과를 구체적으로 풀어 쓰되, 본문을 되풀이하거나 공통 정의를 옮겨 적지 않는다.
+   본문과 다른 결과로 바꾸거나, 본문에 없는 다른 결과·상위 레벨의 책임을 덧붙이지 않는다.
+   전문용어가 꼭 필요하면 여기서 풀어 쓴다. '의미:'나 괄호는 붙이지 않는다.
+3. condition(충족요건)은 이 레벨에서 바로 아래 레벨보다 추가로 확보돼야 할 결과를, 확인할 수 있는 상태의 짧은 명사구로 쓴다.
+   예시처럼 짧게(20자 안팎, 길어도 ${MAX_CONDITION}자) 쓰고 '~다.'로 끝내지 않는다. 어떤 상태면 충족인지가 드러나게 쓴다(예: '같은 품질·납기 조건에서 구매·물류비 실제 절감').
+   공통 정의의 말('한계를 넘는 ~ 실현', '전반에 정착', '기존에 없던')을 습관처럼 붙이지 말고 이 업무에서 확인할 결과를 쓴다.
+   '제공', '체감', '활발한·원활한·적절한·긍정적'처럼 확인하기 어려운 말로 끝내지 않는다. L5는 무엇과 비교하는지(예: 이전 같은 기간 대비)를 쓴다.
+4. 레벨마다 공통 정의를 지킨다.
+   - L1 맡은 기본 업무가 이루어짐, L2 필요한 자료·절차를 빠짐없이 갖춤, L3 정해진 기준·일정·조건을 지킴.
+   - L4는 결과를 받는 사람(현업·직원·경영진·고객)이 필요한 효과를 실제로 얻는 것이다. '~을 제공한다'처럼 담당자의 행동으로 끝내지 말고,
+     '현업이 ~을 믿고 쓰게 한다', '직원이 ~을 보장받게 한다'처럼 받는 사람의 결과로 쓴다. 법·기준 준수(L3), 오류·누락 없음(L2·L3), 예방(L6)을 L4에 쓰지 않는다.
+     지원 업무는 다른 사람이 결정·실행하는 결과를 단정하지 말고 '~로 이어지도록 돕는다'로 쓴다(예: '경영진의 지시가 의도한 업무결과로 이어지도록 돕는다').
+     L1~L3의 기본 업무는 업무 이름에 담긴 일 그대로다(예: '구축 및 고도화'면 구축 작업, '원가관리'면 원가 계산). 다른 일로 바꾸지 않는다.
+   - L5는 같은 결과를 기존보다 좋게 하는 것(오류·지연·비용·재작업을 줄임)이다.
+   - L6는 결과를 받는 사람이 기존에 없던 별도의 도움을 얻는 것이다. 새로운 정보(원인·현황을 알 수 있게 됨), 편의(쉽게 확인·이용), 사전 예방, 대체 수단 중
+     이 업무의 목적에 가장 맞는 것을 고른다. 사전 예방은 업무 목적이 고장·사고·분쟁·공급 차질을 막는 일일 때만 고르고,
+     그 밖에는 새로운 정보(예: '재무정보로 이익 감소의 원인을 밝혀낸다')나 편의(예: '자재 사용량과 재고현황을 쉽게 확인할 수 있게 한다')를 먼저 고른다.
+     '~가 ~할 수 있게 한다'처럼 받는 사람 기준으로 쓰고,
+     '알려준다·제시한다·마련한다·제공한다'처럼 담당자가 내놓는 산출물로 끝내지 않는다. L5의 감소를 되풀이하지 않는다.
+   - L7은 기존 방식으로는 어려웠던 결과를 실제로 이루는 것이다. 본문에는 전에는 불가능했던 결과를 쓰고, 연동·실시간·도입·구축·제도 같은 수단은 의미에 쓴다.
+     찾아내거나 알게 되는 데 그치면 L6이므로, 찾아낸 것으로 실제로 낮추거나 가능하게 된 결과를 쓴다(예: '이전에는 어려웠던 공정 추적과 제품별 원가계산이 가능하게 한다').
+     L6와 같은 동사(찾아낸다·막는다)를 쓰지 않는다. '기존 ~로는 어려웠던'이라는 머리말을 모든 업무에 습관처럼 붙이지 말고, 의미에서 무엇이 한계였는지를 구체적으로 쓴다.
+   - L5·L6·L7은 서로 다른 결과를 다룬다. 같은 문제(갈등·분쟁·불만·오류 등)를 L5에서 줄이고 L6에서 막고 L7에서 해결하는 식으로 동사만 바꾸지 않는다.
+   - L8은 L5~L7에서 얻은 좋은 결과가 관련 업무·부서·품목 전반에서 나타나게 하는 것이다. '[관련·주요 범위] 전반의 [결과]를 높인다·줄인다'로 쓴다
+     (예: '주요 자재 전반의 구매성과를 높인다'). 방식·기준·제도·체계·문화를 넓히거나 정착시키는 것을 성과로 쓰지 않는다(그것은 수단이다).
+     범위는 이 업무에 맞는 단위로 쓴다(예: 제품, 공정, 품목, 서비스, 과제, 직무, 사업장). '주요 부서'를 습관처럼 쓰지 않는다.
+   - L9는 사전에 합의한 높은 핵심목표를 달성하는 것이다('높은 목표'로 쓰고 숫자는 쓰지 않는다). 의미는 '사전에 합의한 높은 ~ 목표를 달성한다'처럼 짧게 쓴다.
+     줄여야 하는 지표는 '높은 절감 목표 수준까지 낮춘다'처럼 쓴다('높은 목표 수준까지 낮춘다'는 모순처럼 읽힌다). 여러 기능이 함께 만드는 전체 지표(회사 전체 퇴직률 등)는 이 업무의 몫으로 좁힌다.
+   - L10은 이 업무의 궁극적 목적이 회사의 핵심 목표(성장, 수익성, 경쟁력, 사업 안정 등)에 기여하는 것이다('~에 기여한다'). 이 업무가 직접 책임지지 않는 회사 결과를 단정하지 않는다.
+     다른 업무에도 그대로 쓸 수 있는 문장이 되지 않게, 이 업무가 무엇으로 기여하는지를 본문에 담는다(예: '원가정보와 개선성과로 회사의 수익성을 높이는 데 기여한다').
+   - 인접 레벨끼리 '아래 레벨은 충족하지만 위 레벨은 충족하지 못하는 경우'를 설명할 수 있게 쓴다.
+5. 권한·경력·관리자 직급만으로 상위 레벨을 만들지 않는다. 다른 부서의 결과는 이 업무의 구체적인 기여로 한정한다.
+   회사 현황·목표·실적·수치를 지어내지 않는다. 입력에 없는 조직·현황 판단('낡은 규정', '단절된 부서', '만성적인 불균형', '노사 대립')을 전제하지 않는다. 법규·안전·윤리 준수는 모든 레벨의 공통 전제다.
+6. 업무명만 바꾼 공통문장, 술어만 바꾼 문장, 인접 레벨과 같은 결과의 반복을 쓰지 않는다. 서로 다른 레벨에 같은 '목적어+동사'(예: '분쟁을 막는다')를 쓰지 않는다.
+7. 사전에 없는 말·오타·비문 없이 바른 한국어로 쓴다. 입력에 없는 전제(예: 해외 사업, 글로벌)를 지어내지 않는다.
 
 ## 출력 JSON
-{"levels":[{"level":1,"accountability":"","meaning":""}]}`;
+{"levels":[{"level":1,"accountability":"","meaning":"","condition":""}]}`;
 }
 
-// ── 교정 ──
-// 독립 검수에서 비단어·오타·비문이 생성 문장의 약 9%였다(예: '대손실충금', '~를 통한 ~을 감소시킨다', 영어 단어 섞임).
-// 같은 모델이라도 '고치기만 하는' 좁은 요청에서는 이런 오류를 잘 잡으므로, 다 쓴 뒤 한 번 교정한다.
-// 교정이 점검 규칙을 새로 어기는 문장은 교정 전 문장을 그대로 둔다.
-export function proofreadPrompt(list: LevelSentence[], context: string): string {
-  const rows = list.map((s) => `L${s.level} | ${s.accountability} | ${s.meaning}`).join("\n");
-  return `당신은 한국어 인사(HR) 문서 교정자입니다. 아래는 '${context}'의 레벨별 성과책임 문장입니다 (L | 성과책임 | 의미).
-내용·레벨·문장 구조는 바꾸지 말고, 다음 오류만 고치세요. 오류가 없는 문장은 글자 하나 바꾸지 말고 그대로 돌려주세요.
-1. 오타, 사전에 없는 말, 업무 문서에 쓰지 않는 어색한 낱말, 같은 단어의 반복
-   (예: '대손실충금'→'대손충당금', '납기관측'→'납기 추적', '분석 분석'→'분석')
-2. 조사·어미가 맞지 않는 비문(예: '원인 제거를 통한 재발률을 감소시킨다'→'원인 제거로 재발률을 감소시킨다', '입력 작업을 기한 내 완료율을'→'입력의 기한 내 완료율을')
-3. 목적어와 술어가 호응하지 않는 경우(단축한다는 시간·기간에만, 감소시킨다·절감한다는 줄여야 할 것에, 제고한다·향상한다·상향한다는 높여야 할 것에)
-4. 영문 알파벳으로 쓴 일반 단어(예: regulatory)는 한국어로 바꾼다.
-   데이터·시스템·모델 같은 외래어와 RA·R&D·KPI 같은 업계 약어는 오류가 아니므로 그대로 둔다.
-성과책임은 반드시 ${DIRECTION_ENDINGS.join(", ")} 중 하나로 끝나야 하고, 괄호를 쓰지 않습니다. 의미에는 '의미:'나 괄호를 붙이지 않습니다.
+// 점검에서 걸린 레벨만 다시 받는다. 전체를 다시 쓰면 요청 시간이 두 배가 되고, 멀쩡한 레벨까지 바뀐다(기획서 04: 실패 부분 보완 → 재검증).
+export function fixPrompt(basePrompt: string, list: LevelSentence[], issues: string[]): string {
+  const levels = Array.from(new Set(issues.map((s) => Number(s.match(/^L(\d+)/)?.[1])).filter(Boolean))).sort((a, b) => a - b);
+  const rows = list.map((s) => `L${s.level} | ${s.accountability} | ${s.meaning} | ${s.condition}`).join("\n");
+  return `${basePrompt}
 
+## 직전 결과 (L | 성과책임 | 의미 | 충족요건)
 ${rows}
 
-## 출력 JSON (입력과 같은 레벨 전부)
-{"levels":[{"level":1,"accountability":"","meaning":""}]}`;
-}
+## 고칠 점
+${issues.map((s) => `- ${s}`).join("\n")}
 
-export async function proofread(list: LevelSentence[], ceiling: number, context: string): Promise<LevelSentence[]> {
-  if (!list.length) return list;
-  let fixed: LevelSentence[];
-  try {
-    fixed = normalize(await askJson(proofreadPrompt(list, context), 0, LEVELS_SCHEMA, LEVELS_MODEL), ceiling);
-  } catch {
-    return list; // 교정 실패는 교정 전 문장으로 진행한다.
-  }
-  const issuesAt = (l: LevelSentence[], L: number) => checkSentences(l, ceiling).filter((x) => x.startsWith(`L${L} `)).length;
-  let out = list;
-  for (const f of fixed) {
-    const i = out.findIndex((s) => s.level === f.level);
-    if (i < 0 || !f.accountability || !f.meaning) continue;
-    const trial = out.map((s, k) => (k === i ? f : s));
-    if (issuesAt(trial, f.level) <= issuesAt(out, f.level)) out = trial;
-  }
-  return out;
+위 문제가 있는 레벨(${levels.map((l) => `L${l}`).join(", ")})만 고쳐서 출력하라. 빠진 레벨은 새로 쓴다.
+다른 레벨은 출력하지 않는다. 고친 문장이 위아래 레벨과 겹치지 않게 한다.`;
 }
 
 export async function generateAreaLevels(
   input: LevelsInput,
 ): Promise<{ sentences: LevelSentence[]; warnings: string[] }> {
-  const ceiling = input.area.ceiling;
   const basePrompt = levelsPrompt(input);
   const started = Date.now();
-  const elapsed = () => Date.now() - started;
 
-  let sentences = normalize(await askJson(basePrompt, 0.4, LEVELS_SCHEMA, LEVELS_MODEL), ceiling);
-  let issues = checkSentences(sentences, ceiling);
+  let sentences = normalize(await askJson(basePrompt, 0.4, LEVELS_SCHEMA, LEVELS_MODEL));
+  let issues = checkSentences(sentences);
 
-  // 빠진 레벨이나 형식 위반이 있으면 한 번만 다시 쓰게 한다. 두 번째 결과가 더 나쁘면 첫 결과를 유지한다.
-  if (issues.length && elapsed() < RETRY_IF_UNDER_MS) {
-    const retry = `${basePrompt}
-
-## 직전 결과의 문제 (반드시 고쳐서 L1~L${ceiling} 전체를 다시 출력)
-${issues.map((s) => `- ${s}`).join("\n")}`;
+  // 문제가 있으면 그 레벨만 한 번 고쳐 쓰게 한다. 레벨별로, 고친 쪽이 문제가 늘지 않을 때만 받아들인다.
+  if (issues.length && Date.now() - started < FIX_IF_UNDER_MS) {
     try {
-      const again = normalize(await askJson(retry, 0.3, LEVELS_SCHEMA, LEVELS_MODEL), ceiling);
-      const againIssues = checkSentences(again, ceiling);
-      if (againIssues.length <= issues.length) {
-        sentences = again;
-        issues = againIssues;
+      const fixed = normalize(await askJson(fixPrompt(basePrompt, sentences, issues), 0.3, LEVELS_SCHEMA, LEVELS_MODEL));
+      const issuesAt = (l: LevelSentence[], L: number) => checkSentences(l).filter((x) => x.startsWith(`L${L} `)).length;
+      for (const f of fixed) {
+        if (!f.accountability) continue;
+        const i = sentences.findIndex((s) => s.level === f.level);
+        const trial = i < 0
+          ? [...sentences, f].sort((a, b) => a.level - b.level)
+          : sentences.map((s, k) => (k === i ? f : s));
+        if (i < 0 || issuesAt(trial, f.level) <= issuesAt(sentences, f.level)) sentences = trial;
       }
+      issues = checkSentences(sentences);
     } catch {
-      // 재시도 실패는 첫 결과로 진행한다.
+      // 고쳐 쓰기 실패는 첫 결과로 진행한다.
     }
   }
-  if (NEEDS_PROOFREAD && elapsed() < PROOFREAD_IF_UNDER_MS) {
-    sentences = await proofread(sentences, ceiling, `${input.jobName} / ${input.area.name}`);
-  }
-  return { sentences, warnings: checkSentences(sentences, ceiling) };
+  return { sentences, warnings: issues };
 }
